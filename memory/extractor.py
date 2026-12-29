@@ -1,422 +1,119 @@
-
 import json
 import re
 
 from providers.model_router import generate_response
-
+from memory.dedup import get_keywords, is_near_duplicate, is_valid_update
 from memory.storage import (
-    propose_memory,
-    propose_memory_update,
-    load_memories,
-    load_pending_memories,
-    load_pending_updates
+    propose_memory, propose_memory_update, load_memories,
+    load_pending_memories, load_pending_updates,
 )
 
-
-STOPWORDS = {
-    "pengguna", "user", "adalah", "sedang",
-    "ingin", "yang", "dan", "dengan", "untuk",
-    "dari", "pada", "dalam", "atau", "serta",
-    "the", "is", "a", "an", "of", "to", "and",
-    "aku", "saya", "mau", "tetap", "lebih",
-    "tidak", "terlalu", "saja", "agar", "bisa",
-    "kamu", "ini", "itu", "akan", "telah",
-    "sudah", "dapat", "oleh", "sebagai",
-    "sekarang", "mulai", "juga", "dengan"
-}
-
-
-def get_keywords(text):
-
-    words = re.findall(r"\b\w+\b", text.lower())
-
-    return {
-        word
-        for word in words
-        if len(word) > 2 and word not in STOPWORDS
-    }
+ALLOWED_CATEGORIES = {"profile", "preferences", "project", "goals"}
 
 
 def calculate_similarity(text_a, text_b):
-
-    words_a = get_keywords(text_a)
-    words_b = get_keywords(text_b)
-
-    if not words_a or not words_b:
-        return 0
-
-    intersection = words_a & words_b
-    union = words_a | words_b
-
-    jaccard = len(intersection) / len(union)
-
-    containment = len(intersection) / min(
-        len(words_a),
-        len(words_b)
-    )
-
-    return max(jaccard, containment)
+    from memory.dedup import similarity
+    return similarity(text_a, text_b)
 
 
 def is_duplicate_memory(content, existing_memories):
-
-    normalized_content = content.strip().lower()
-    content_words = get_keywords(content)
-
-    for memory in existing_memories:
-
-        existing_content = memory["content"].strip().lower()
-
-        if normalized_content == existing_content:
-            return True
-
-        existing_words = get_keywords(existing_content)
-        matched_words = content_words & existing_words
-
-        if len(matched_words) < 2:
-            continue
-
-        similarity = calculate_similarity(
-            content,
-            existing_content
-        )
-
-        if similarity >= 0.85:
-            return True
-
-    return False
+    return any(is_near_duplicate(content, item.get("content", "")) for item in existing_memories)
 
 
-def is_valid_memory_update(
-    old_memory,
-    new_category,
-    new_content
-):
+def is_valid_memory_update(old_memory, new_category, new_content):
+    return is_valid_update(old_memory.get("category"), old_memory.get("content", ""), new_category, new_content)
 
-    if new_category != old_memory["category"]:
-        return False
 
-    old_words = get_keywords(old_memory["content"])
-    new_words = get_keywords(new_content)
+def _empty_result(warnings=None):
+    return {"new_memories": [], "updates": [], "warnings": warnings or []}
 
-    if not old_words or not new_words:
-        return False
 
-    matched_words = old_words & new_words
-
-    # Minimal satu kata kunci yang sama.
-    # Kemiripan topik tetap diperiksa di bawah.
-    if len(matched_words) < 1:
-        return False
-
-    similarity = calculate_similarity(
-        old_memory["content"],
-        new_content
-    )
-
-    if similarity < 0.15:
-        return False
-
-    return True
+def _parse_response(response):
+    if not isinstance(response, str) or not response.strip():
+        raise ValueError("Respons ekstraksi memori kosong.")
+    cleaned = response.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.I)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    try:
+        result = json.loads(cleaned)
+    except (json.JSONDecodeError, TypeError) as error:
+        raise ValueError("Respons ekstraksi memori bukan JSON yang valid.") from error
+    if not isinstance(result, dict):
+        raise ValueError("Format hasil ekstraksi memori harus berupa objek JSON.")
+    if not isinstance(result.get("new_memories"), list) or not isinstance(result.get("updates"), list):
+        raise ValueError("Objek JSON harus memiliki new_memories dan updates berupa daftar.")
+    return result
 
 
 def extract_memories(user_input):
+    if not isinstance(user_input, str) or not user_input.strip():
+        return _empty_result()
 
-    saved_memories = load_memories()
-    pending_memories = load_pending_memories()
+    saved = load_memories()
+    pending = load_pending_memories()
     pending_updates = load_pending_updates()
-
-    memory_context = json.dumps(
-        saved_memories,
-        ensure_ascii=False
-    )
-
-    pending_context = json.dumps(
-        pending_memories,
-        ensure_ascii=False
-    )
-
-    update_context = json.dumps(
-        pending_updates,
-        ensure_ascii=False
-    )
-
     messages = [
-        {
-            "role": "system",
-            "content": """
-You are the Memory Intelligence system of Kriwil AI.
-
-Analyze the user's latest message.
-
-Your task is to identify:
-1. New information worth remembering.
-2. Changes or additions to existing memories.
-
-Available categories:
-- profile
-- preferences
-- project
-- goals
-
-MEMORY UPDATE RULES:
-
-- Read every saved memory ID, category, and content carefully.
-- Before proposing an update, verify that the selected
-  memory ID belongs to the correct category.
-- The proposed category MUST exactly match the category
-  of the selected memory.
-- Never select a profile memory for preferences.
-- Never select a project memory for preferences.
-- Never select a memory just because its ID is available.
-- Match memories based on their actual subject and meaning.
-- If no relevant memory exists, create a new memory.
-- Never invent or guess memory IDs.
-- Never update unrelated memories.
-- Never update memories that already have pending updates.
-- Preserve the original information when updating.
-
-EXAMPLE:
-
-Existing memory:
-ID 3, category project:
-"The user is developing Kriwil AI using Python."
-
-New user information:
-"Kriwil AI now has a long-term memory system."
-
-Expected result:
-Update memory ID 3 with:
-"The user is developing Kriwil AI using Python and
-has implemented a long-term memory system."
-
-Do NOT create a separate memory for this information.
-
-Another example:
-
-Existing memory:
-ID 5, category project:
-"Kriwil AI plans to support several AI providers."
-
-New user information:
-"The user is now integrating free AI providers."
-
-Expected result:
-Update memory ID 5 if the information clearly refers
-to the same provider integration plan.
-
-Return valid JSON only.
-
-Required format:
-
-{
-    "new_memories": [
-        {
-            "category": "project",
-            "content": "New information."
-        }
-    ],
-    "updates": [
-        {
-            "memory_id": 3,
-            "category": "project",
-            "content": "Updated information."
-        }
+        {"role": "system", "content": """You are Kriwil AI's memory extraction system. Analyze only the latest user message. Propose durable, useful facts, preferences, project details, or goals; ignore questions, temporary states, casual remarks, and uncertain assumptions. Never infer sensitive personal data. Categories: profile, preferences, project, goals. Reuse/update an existing memory only when it is clearly the same subject. Never change category or invent IDs. Do not duplicate saved or pending items. Preserve facts and do not add unsupported details. Return JSON only in this shape: {\"new_memories\":[{\"category\":\"project\",\"content\":\"...\"}],\"updates\":[{\"memory_id\":1,\"category\":\"project\",\"content\":\"...\"}]}. Use empty arrays when nothing qualifies."""},
+        {"role": "user", "content": "LATEST USER MESSAGE:\n" + user_input + "\n\nSAVED MEMORIES:\n" + json.dumps(saved, ensure_ascii=False) + "\n\nPENDING MEMORIES:\n" + json.dumps(pending, ensure_ascii=False) + "\n\nPENDING UPDATES:\n" + json.dumps(pending_updates, ensure_ascii=False)},
     ]
-}
+    result = _parse_response(generate_response(messages, task="structured"))
+    warnings = []
+    existing = saved + pending
+    proposed_new = []
 
-If there are no new memories or updates, use empty arrays.
-"""
-        },
-        {
-            "role": "user",
-            "content": (
-                f"USER MESSAGE:\n{user_input}\n\n"
-                f"SAVED MEMORIES:\n{memory_context}\n\n"
-                f"PENDING NEW MEMORIES:\n{pending_context}\n\n"
-                f"PENDING UPDATES:\n{update_context}"
-            )
-        }
-    ]
-
-    response = generate_response(
-        messages,
-        task="structured"
-    )
-
-    response = response.strip()
-
-    response = re.sub(
-        r"^```(?:json)?\s*",
-        "",
-        response
-    )
-
-    response = re.sub(
-        r"\s*```$",
-        "",
-        response
-    )
-
-    try:
-        result = json.loads(response)
-
-    except (json.JSONDecodeError, TypeError):
-        return {
-            "new_memories": [],
-            "updates": []
-        }
-
-    if not isinstance(result, dict):
-        return {
-            "new_memories": [],
-            "updates": []
-        }
-
-    new_memories = result.get("new_memories", [])
-    updates = result.get("updates", [])
-
-    if not isinstance(new_memories, list):
-        new_memories = []
-
-    if not isinstance(updates, list):
-        updates = []
-
-    allowed_categories = {
-        "profile",
-        "preferences",
-        "project",
-        "goals"
-    }
-
-    existing_memories = (
-        saved_memories + pending_memories
-    )
-
-    proposed_memories = []
-
-    for memory in new_memories:
-
-        if not isinstance(memory, dict):
+    for index, item in enumerate(result["new_memories"], start=1):
+        if not isinstance(item, dict):
+            warnings.append(f"Usulan baru #{index} diabaikan: format item bukan objek.")
             continue
-
-        category = memory.get("category")
-        content = memory.get("content")
-
-        if not isinstance(category, str):
+        category, content = item.get("category"), item.get("content")
+        if category not in ALLOWED_CATEGORIES or not isinstance(content, str):
+            warnings.append(f"Usulan baru #{index} diabaikan: kategori atau isi tidak valid.")
             continue
-
-        if category not in allowed_categories:
-            continue
-
-        if not isinstance(content, str):
-            continue
-
         content = content.strip()
-
-        if not content:
+        if not content or len(content) > 1000:
+            warnings.append(f"Usulan baru #{index} diabaikan: isi kosong atau terlalu panjang.")
             continue
-
-        if is_duplicate_memory(
-            content,
-            existing_memories
-        ):
+        if is_duplicate_memory(content, existing):
+            warnings.append(f"Usulan baru #{index} diabaikan: terdeteksi mirip dengan memori yang sudah ada.")
             continue
+        if propose_memory(category, content):
+            proposed = {"category": category, "content": content}
+            proposed_new.append(proposed)
+            existing.append(proposed)
+        else:
+            warnings.append(f"Usulan baru #{index} tidak tersimpan karena duplikasi atau validasi database.")
 
-        propose_memory(category, content)
-
-        new_memory = {
-            "category": category,
-            "content": content
-        }
-
-        existing_memories.append(new_memory)
-        proposed_memories.append(new_memory)
-
-    saved_by_id = {
-        memory["id"]: memory
-        for memory in saved_memories
-    }
-
-    pending_update_ids = {
-        update["memory_id"]
-        for update in pending_updates
-    }
-
+    saved_by_id = {memory["id"]: memory for memory in saved}
+    pending_ids = {item["memory_id"] for item in pending_updates}
     proposed_updates = []
-
-    for update in updates:
-
-        if not isinstance(update, dict):
+    for index, item in enumerate(result["updates"], start=1):
+        if not isinstance(item, dict):
+            warnings.append(f"Usulan pembaruan #{index} diabaikan: format item bukan objek.")
             continue
-
-        memory_id = update.get("memory_id")
-        category = update.get("category")
-        content = update.get("content")
-
-        if (
-            not isinstance(memory_id, int)
-            or isinstance(memory_id, bool)
-        ):
+        memory_id, category, content = item.get("memory_id"), item.get("category"), item.get("content")
+        if isinstance(memory_id, bool) or not isinstance(memory_id, int) or category not in ALLOWED_CATEGORIES or not isinstance(content, str):
+            warnings.append(f"Usulan pembaruan #{index} diabaikan: ID, kategori, atau isi tidak valid.")
             continue
-
-        if not isinstance(category, str):
-            continue
-
-        if category not in allowed_categories:
-            continue
-
-        if not isinstance(content, str):
-            continue
-
+        old = saved_by_id.get(memory_id)
         content = content.strip()
-
-        if not content:
+        if not old or old.get("status") != "active" or memory_id in pending_ids:
+            warnings.append(f"Usulan pembaruan #{index} diabaikan: memori tidak aktif/tidak ditemukan atau sudah memiliki usulan.")
             continue
-
-        old_memory = saved_by_id.get(memory_id)
-
-        if old_memory is None:
+        if not content or len(content) > 1000 or content.casefold() == old["content"].strip().casefold():
+            warnings.append(f"Usulan pembaruan #{index} diabaikan: isi kosong, terlalu panjang, atau tidak berubah.")
             continue
-
-        if memory_id in pending_update_ids:
+        if not is_valid_memory_update(old, category, content):
+            warnings.append(f"Usulan pembaruan #{index} diabaikan: tidak cukup terkait dengan memori lama.")
             continue
-
-        if content.lower() == old_memory["content"].strip().lower():
+        others = [memory for memory in existing if memory.get("id") != memory_id]
+        if is_duplicate_memory(content, others):
+            warnings.append(f"Usulan pembaruan #{index} diabaikan: isinya menduplikasi memori lain.")
             continue
+        if propose_memory_update(memory_id, category, content):
+            pending_ids.add(memory_id)
+            proposed_updates.append({"memory_id": memory_id, "old_content": old["content"], "category": category, "content": content})
+        else:
+            warnings.append(f"Usulan pembaruan #{index} tidak tersimpan karena validasi database.")
 
-        if not is_valid_memory_update(
-            old_memory,
-            category,
-            content
-        ):
-            continue
-
-        other_memories = [
-            memory
-            for memory in existing_memories
-            if memory.get("id") != memory_id
-        ]
-
-        if is_duplicate_memory(content, other_memories):
-            continue
-
-        propose_memory_update(
-            memory_id,
-            category,
-            content
-        )
-
-        pending_update_ids.add(memory_id)
-
-        proposed_updates.append({
-            "memory_id": memory_id,
-            "old_content": old_memory["content"],
-            "category": category,
-            "content": content
-        })
-
-    return {
-        "new_memories": proposed_memories,
-        "updates": proposed_updates
-    }
+    return {"new_memories": proposed_new, "updates": proposed_updates, "warnings": warnings}

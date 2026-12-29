@@ -3,7 +3,10 @@ from providers.model_router import generate_response
 from memory.storage import (
     init_db,
     save_exchange,
-    load_messages
+    load_messages,
+    create_session,
+    get_or_create_session,
+    get_session
 )
 
 from memory.manager import MemoryManager
@@ -19,6 +22,8 @@ class KriwilAgent:
 
         self.last_proposed_memories = []
         self.last_proposed_updates = []
+        self.last_memory_error = None
+        self.last_memory_warnings = []
 
         self.messages = [
             {
@@ -31,14 +36,62 @@ class KriwilAgent:
             }
         ]
 
-        self.messages.extend(load_messages())
+        self.current_session = get_or_create_session()
+
+        self.messages.extend(
+            load_messages(
+                session_id=self.current_session["id"]
+            )
+        )
+
+    def new_session(self, title="Percakapan Baru"):
+        session_id = create_session(title)
+
+        self.current_session = get_session(session_id)
+
+        self.messages = [self.messages[0]]
+
+        self.last_proposed_memories = []
+        self.last_proposed_updates = []
+        self.last_memory_error = None
+        self.last_memory_warnings = []
+
+        return self.current_session
+
+
+    def switch_session(self, session_id):
+        session = get_session(session_id)
+
+        if session is None:
+            return False
+
+        self.current_session = session
+
+        self.messages = [self.messages[0]]
+
+        self.messages.extend(
+            load_messages(session_id=session_id)
+        )
+
+        self.last_proposed_memories = []
+        self.last_proposed_updates = []
+        self.last_memory_error = None
+        self.last_memory_warnings = []
+
+        return True
 
     def chat(self, user_input):
 
         self.last_proposed_memories = []
         self.last_proposed_updates = []
+        self.last_memory_error = None
+        self.last_memory_warnings = []
 
-        memories = self.memory.format_memories(user_input)
+        memories = self.memory.build_context(
+            user_input,
+            max_memories=6,
+            max_chars=1800,
+        )
         
         self.messages[0]["content"] = (
             "Kamu adalah Kriwil AI, personal AI assistant milik pengguna.\n\n"
@@ -69,9 +122,16 @@ class KriwilAgent:
             "KETEPATAN INFORMASI:\n"
             "- Jangan mengarang informasi atau fakta teknis.\n"
             "- Jika tidak yakin, sampaikan ketidakpastian.\n"
-            "- Gunakan ingatan pengguna hanya jika relevan.\n\n"
+            "- Gunakan ingatan pengguna hanya jika relevan.\n"
+            "- Jangan pernah mengaku telah menyimpan, mengubah, menyetujui, "
+            "menolak, mengarsipkan, atau menghapus memori kecuali operasi "
+            "tersebut benar-benar dijalankan oleh fitur aplikasi dan hasilnya "
+            "diketahui.\n"
+            "- Permintaan perubahan memori melalui percakapan biasa tidak "
+            "menjalankan operasi database. Jelaskan perintah /memory yang "
+            "tersedia dan minta pengguna menjalankannya.\n\n"
 
-            "INGATAN RELEVAN PENGGUNA:\n"
+            "INGATAN RELEVAN PENGGUNA (dipilih berdasarkan kecocokan dan dibatasi ukurannya):\n"
             f"{memories}\n\n"
 
             "Gunakan informasi tersebut untuk membantu percakapan. "
@@ -95,7 +155,11 @@ class KriwilAgent:
             "content": response
         })
 
-        save_exchange(user_input, response)
+        save_exchange(
+            user_input,
+            response,
+            session_id=self.current_session["id"]
+        )
 
         try:
             extraction = extract_memories(user_input)
@@ -104,12 +168,13 @@ class KriwilAgent:
                 extraction["new_memories"]
             )
 
-            self.last_proposed_updates = (
-                extraction["updates"]
-            )
+            self.last_proposed_updates = extraction["updates"]
+            self.last_memory_warnings = extraction.get("warnings", [])
 
-        except Exception:
+        except Exception as error:
             self.last_proposed_memories = []
             self.last_proposed_updates = []
+            self.last_memory_error = f"{type(error).__name__}: {error}"
+            self.last_memory_warnings = []
 
         return response

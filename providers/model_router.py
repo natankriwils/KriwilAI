@@ -10,47 +10,20 @@ load_dotenv()
 
 PROVIDERS = [
     {
-        "name": "FreeLLMAPI",
-        "model": "openai/auto",
-        "api_key": os.getenv("FREELLMAPI_API_KEY"),
-        "api_base": os.getenv("FREELLMAPI_BASE_URL"),
-        "free": True,
-    },
-    {
         "name": "Gemini",
         "model": os.getenv(
             "GEMINI_MODEL",
             "gemini/gemini-flash-lite-latest"
         ),
         "api_key": os.getenv("GEMINI_API_KEY"),
-        "free": False,
+        "free": True,
     },
     {
-        "name": "OpenAI",
-        "model": os.getenv(
-            "OPENAI_MODEL",
-            "openai/gpt-4.1-mini"
-        ),
-        "api_key": os.getenv("OPENAI_API_KEY"),
-        "free": False,
-    },
-    {
-        "name": "DeepSeek",
-        "model": os.getenv(
-            "DEEPSEEK_MODEL",
-            "deepseek/deepseek-chat"
-        ),
-        "api_key": os.getenv("DEEPSEEK_API_KEY"),
-        "free": False,
-    },
-    {
-        "name": "Anthropic",
-        "model": os.getenv(
-            "ANTHROPIC_MODEL",
-            "anthropic/claude-3-5-haiku-20241022"
-        ),
-        "api_key": os.getenv("ANTHROPIC_API_KEY"),
-        "free": False,
+        "name": "FreeLLMAPI",
+        "model": "openai/auto",
+        "api_key": os.getenv("FREELLMAPI_API_KEY"),
+        "api_base": os.getenv("FREELLMAPI_BASE_URL"),
+        "free": True,
     },
 ]
 
@@ -148,9 +121,9 @@ def detect_task(messages):
 
 def get_provider_priority(task):
     priorities = {
-        "general": ["FreeLLMAPI"],
-        "coding": ["FreeLLMAPI"],
-        "structured": ["FreeLLMAPI"]
+        "general": ["Gemini", "FreeLLMAPI"],
+        "coding": ["Gemini", "FreeLLMAPI"],
+        "structured": ["Gemini", "FreeLLMAPI"]
     }
 
     return priorities.get(task, priorities["general"])
