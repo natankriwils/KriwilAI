@@ -1,11 +1,78 @@
+# =========================
+# Environment & Secrets
+# =========================
+.env
+.env.*
+!.env.example
+
+# =========================
+# Python
+# =========================
 __pycache__/
 *.py[cod]
+*$py.class
+*.pyd
+*.so
+
+# Virtual Environment
 .venv/
+venv/
+env/
 
-.env
-
+# =========================
+# Database
+# =========================
 *.db
+*.sqlite
 *.sqlite3
+*.db-journal
+*.db-wal
+*.db-shm
 
+# =========================
+# Test & Coverage
+# =========================
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+
+# =========================
+# Logs & Temporary Files
+# =========================
 *.log
-temp/
+*.tmp
+*.bak
+*.swp
+*.swo
+.kriwil-backups/
+
+# =========================
+# IDE & Editor
+# =========================
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+
+.idea/
+
+# =========================
+# Operating System
+# =========================
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# =========================
+# Workspace User Data
+# =========================
+workspace/*
+!workspace/.gitkeep
+
+# =========================
+# Python Environment & Cache
+# =========================
+.python-version
+pip-wheel-metadata/

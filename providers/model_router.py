@@ -3,10 +3,16 @@ import time
 import json
 
 from urllib.request import Request, urlopen
-from dotenv import load_dotenv
-from litellm import completion
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
 
-load_dotenv()
+try:
+    from litellm import completion
+except ImportError:
+    completion = None
 
 PROVIDERS = [
     {
@@ -46,7 +52,8 @@ def generate_local_response(messages, task="general"):
     token_limits = {
         "general": 256,
         "coding": 2048,
-        "structured": 512
+        "structured": 512,
+        "planning": 2048
     }
 
     num_predict = token_limits.get(task, 256)
@@ -66,6 +73,7 @@ def generate_local_response(messages, task="general"):
         "stream": False,
         "think": False,
         "options": {
+            "num_ctx": 8192 if task == "planning" else 4096,
             "num_predict": num_predict,
             "temperature": 0.7
         }
@@ -123,12 +131,17 @@ def get_provider_priority(task):
     priorities = {
         "general": ["Gemini", "FreeLLMAPI"],
         "coding": ["Gemini", "FreeLLMAPI"],
-        "structured": ["Gemini", "FreeLLMAPI"]
+        "structured": ["Gemini", "FreeLLMAPI"],
+        "planning": ["Gemini", "FreeLLMAPI"]
     }
 
     return priorities.get(task, priorities["general"])
 
 def generate_response(messages, task="auto"):
+
+    if task == "planning_local":
+        # Workspace source snapshots are local-only unless the user explicitly opts in.
+        return generate_local_response(messages, task="planning")
 
     if task == "auto":
         task = detect_task(messages)
@@ -148,6 +161,10 @@ def generate_response(messages, task="auto"):
 
     for provider in available_providers:
 
+        if completion is None:
+            errors.append("LiteLLM: paket tidak terpasang; provider cloud dilewati.")
+            break
+
         name = provider["name"]
         model = provider["model"]
         api_key = provider["api_key"]
@@ -155,11 +172,16 @@ def generate_response(messages, task="auto"):
         for attempt in range(MAX_RETRIES):
 
             try:
+                request_options = {}
+                if task == "planning":
+                    request_options["max_tokens"] = 4096
+
                 response = completion(
                     model=model,
                     messages=messages,
                     api_key=api_key,
                     api_base=provider.get("api_base"),
+                    **request_options,
                 )
 
                 content = response.choices[0].message.content
@@ -213,23 +235,32 @@ def test_providers():
 
     for provider in PROVIDERS:
 
-        if not provider["free"]:
-            results.append({
-                "name": provider["name"],
-                "status": "DISABLED",
-                "model": provider["model"]
-            })
-            continue
-
         name = provider["name"]
         model = provider["model"]
         api_key = provider["api_key"]
+
+        if not provider["free"]:
+            results.append({
+                "name": name,
+                "status": "DISABLED",
+                "model": model
+            })
+            continue
 
         if not api_key:
             results.append({
                 "name": name,
                 "status": "NOT CONFIGURED",
                 "model": model
+            })
+            continue
+
+        if completion is None:
+            results.append({
+                "name": name,
+                "status": "UNAVAILABLE",
+                "model": model,
+                "detail": "LiteLLM belum terpasang.",
             })
             continue
 

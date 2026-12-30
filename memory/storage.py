@@ -110,6 +110,17 @@ def init_db():
         db.execute("CREATE INDEX IF NOT EXISTS idx_messages_session_id ON messages(session_id, id)")
         _ensure_memory_child_foreign_keys(db)
         db.execute("CREATE INDEX IF NOT EXISTS idx_pending_updates_memory ON pending_memory_updates(memory_id)")
+        db.execute("""CREATE TABLE IF NOT EXISTS agent_plans (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id INTEGER REFERENCES sessions(id) ON DELETE SET NULL,
+            goal TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending_approval',
+            plan_json TEXT NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )""")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_agent_plans_session_status ON agent_plans(session_id,status,id)")
 
 
 def _dict(row, keys):

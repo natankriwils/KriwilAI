@@ -1,0 +1,5 @@
+# Runtime dependencies for the terminal interface and cloud/local model routing.
+rich>=13.7.0
+pyfiglet>=1.0.2
+litellm>=1.60.0
+python-dotenv>=1.0.0

@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from rich.console import Console
 from rich.panel import Panel
 from rich.text import Text
@@ -30,7 +32,9 @@ console = Console()
 memory_manager = MemoryManager()
 
 def create_logo(word, base_color, stripe_color, shadow_color):
-    figlet = Figlet(font="Rebel")
+    font_file = Path(__file__).resolve().parent.parent / "assets" / "fonts" / "Rebel.flf"
+    font_name = str(font_file.with_suffix("")) if font_file.is_file() else "standard"
+    figlet = Figlet(font=font_name)
     raw_logo = figlet.renderText(word)
 
     result = Text()
@@ -128,6 +132,14 @@ def show_help():
     console.print("/switch ID           Berpindah ke sesi tertentu")
     console.print("/history             Tampilkan riwayat sesi aktif")
     console.print("/models test         Periksa koneksi provider AI")
+    console.print("\n[bold]Agent & Rencana[/bold]")
+    console.print("/workspace            Tampilkan root workspace yang diizinkan")
+    console.print("/tools                Tampilkan tools yang tersedia")
+    console.print("/plan TUJUAN          Susun rencana tugas")
+    console.print("/plan show ID         Tampilkan detail rencana")
+    console.print("/plans                Daftar rencana sesi aktif")
+    console.print("/approve ID           Setujui dan jalankan rencana")
+    console.print("/reject ID            Tolak rencana yang menunggu")
     console.print("\n[bold]Memori[/bold]")
     console.print("/memory stats        Statistik memori")
     console.print("/memory show         Tampilkan memori aktif")
@@ -547,6 +559,182 @@ def handle_model_command(command):
         "/models test"
     )
 
+
+def show_agent_plan(record):
+    plan = record.get("plan", {})
+    console.print(f"\n[bold cyan]Rencana Agent ID {record['id']}[/bold cyan]")
+    console.print(f"Status: {record['status']}")
+    console.print(f"Tujuan: {record['goal']}")
+    console.print(f"Ringkasan: {record['summary']}")
+
+    understanding = plan.get("understanding", {})
+    if understanding:
+        console.print(
+            f"Pemahaman tugas: {understanding.get('task_type', 'unknown')} | "
+            f"Kompleksitas: {understanding.get('complexity', 'unknown')}"
+        )
+    if plan.get("readiness"):
+        console.print(
+            f"Kelayakan: {plan['readiness']} | "
+            f"Langkah didukung: {plan.get('supported_steps', 0)} | "
+            f"Manual: {plan.get('manual_steps', 0)}"
+        )
+
+    for step in plan.get("steps", []):
+        console.print(
+            f"\n[bold] {step.get('id', '?')}. {step.get('title', 'Tanpa judul')}[/bold] "
+            f"[dim]({step.get('status', 'pending')})[/dim]"
+        )
+        console.print(step.get("description", ""))
+        console.print(f"Tool: {step.get('tool') or 'manual / belum didukung'}")
+        if step.get("tool"):
+            console.print(
+                f"Kemampuan: {step.get('capability_status', 'supported')} | "
+                f"Approval tool: {'ya' if step.get('requires_approval') else 'tidak (tetap melalui approval rencana)'}"
+            )
+        else:
+            console.print("[yellow]Kemampuan: memerlukan tindakan manual[/yellow]")
+        if step.get("arguments"):
+            arguments = step["arguments"]
+            if step.get("tool") == "workspace_write_file" and isinstance(arguments.get("content"), str):
+                preview = {key: value for key, value in arguments.items() if key != "content"}
+                console.print(f"Argumen: {preview}")
+                console.print(Panel(Text(arguments["content"]), title="Konten file yang akan ditulis", border_style="yellow"))
+            else:
+                console.print(f"Argumen: {arguments}")
+        if step.get("depends_on"):
+            console.print(f"Bergantung pada: {', '.join(step['depends_on'])}")
+        if step.get("result") is not None:
+            console.print(f"[green]Hasil: {step['result']}[/green]")
+        if step.get("error"):
+            console.print(f"[red]Kendala: {step['error']}[/red]")
+    console.print()
+
+
+def handle_agent_command(command, agent):
+    """Handle v1.0 planning, workspace tools, and explicit plan approval."""
+    stripped = command.strip()
+    parts = stripped.split(maxsplit=2)
+    action = parts[0].lower()
+
+    if action == "/workspace":
+        console.print("\n[bold cyan]Workspace Kriwil AI[/bold cyan]")
+        console.print(f"Root: {agent.workspace_root}")
+        try:
+            result = agent.tool_registry.execute("workspace_list_files", {"max_entries": 80})
+            console.print("File dan folder yang terlihat:")
+            for item in result.get("items", []):
+                suffix = "/" if item["type"] == "directory" else ""
+                console.print(f"  {item['path']}{suffix}")
+            console.print("[dim]Folder rahasia, database, virtual environment, dan repository internals disembunyikan.[/dim]")
+        except Exception as error:
+            console.print(f"[red]Workspace tidak dapat dibaca: {error}[/red]")
+        console.print()
+        return
+
+    if action == "/tools":
+        tools = agent.list_tools()
+        console.print("\n[bold cyan]Tools Tersedia[/bold cyan]")
+        for tool in tools:
+            approval = "memerlukan persetujuan rencana" if tool["requires_approval"] else "read-only/aman; tetap melalui rencana"
+            console.print(f"[cyan]{tool['name']}[/cyan] — {tool['description']}")
+            console.print(f"  [dim]Kategori: {tool['category']} | {approval}[/dim]")
+        console.print()
+        return
+
+    if action == "/plans":
+        plans = agent.list_plans()
+        if not plans:
+            console.print("[dim]Belum ada rencana pada sesi ini.[/dim]")
+            return
+        console.print("\n[bold cyan]Daftar Rencana Sesi Aktif[/bold cyan]")
+        for item in plans:
+            console.print(
+                f"[cyan]ID {item['id']}[/cyan] [{item['status']}] "
+                f"{item['goal']} — {item['summary']}"
+            )
+        console.print()
+        return
+
+    if action == "/plan":
+        if len(parts) >= 2 and parts[1].lower() == "show":
+            if len(parts) != 3:
+                console.print("[yellow]Gunakan: /plan show ID[/yellow]")
+                return
+            try:
+                plan_id = int(parts[2])
+            except ValueError:
+                console.print("[red]ID rencana harus berupa angka.[/red]")
+                return
+            record = agent.get_plan(plan_id)
+            if not record:
+                console.print("[red]Rencana tidak ditemukan.[/red]")
+                return
+            show_agent_plan(record)
+            return
+
+        goal = stripped[len("/plan"):].strip()
+        if not goal:
+            console.print("[yellow]Gunakan: /plan TUJUAN[/yellow]")
+            return
+        try:
+            with console.status("[dim]Kriwil sedang menyusun rencana...[/dim]"):
+                record = agent.create_plan(goal)
+            show_agent_plan(record)
+            if record["status"] == "pending_approval":
+                console.print(
+                    f"[yellow]Rencana siap dijalankan. Tinjau dahulu, lalu gunakan /approve {record['id']} "
+                    f"atau /reject {record['id']}.[/yellow]\n"
+                )
+            elif record["status"] == "pending_approval_partial":
+                console.print(
+                    f"[yellow]Rencana hanya sebagian didukung. Langkah manual tidak akan dijalankan otomatis. "
+                    f"Tinjau dahulu, lalu gunakan /approve {record['id']} atau /reject {record['id']}.[/yellow]\n"
+                )
+            elif record["status"] == "manual_required":
+                console.print(
+                    "[yellow]Rencana belum dapat dijalankan otomatis karena seluruh langkah memerlukan tindakan manual. "
+                    "Tidak perlu menggunakan /approve.[/yellow]\n"
+                )
+        except Exception as error:
+            console.print(f"[red]Rencana gagal dibuat: {type(error).__name__}: {error}[/red]")
+        return
+
+    if action in ("/approve", "/reject"):
+        if len(parts) != 2:
+            console.print(f"[yellow]Gunakan: {action} ID[/yellow]")
+            return
+        try:
+            plan_id = int(parts[1])
+        except ValueError:
+            console.print("[red]ID rencana harus berupa angka.[/red]")
+            return
+
+        if action == "/reject":
+            if agent.reject_plan(plan_id):
+                console.print(f"[green]Rencana ID {plan_id} ditolak.[/green]")
+            else:
+                console.print("[red]Rencana tidak ditemukan atau tidak lagi menunggu persetujuan.[/red]")
+            return
+
+        try:
+            with console.status("[dim]Kriwil menjalankan langkah yang didukung...[/dim]"):
+                record = agent.approve_plan(plan_id)
+            if not record:
+                console.print("[red]Rencana tidak ditemukan.[/red]")
+            elif record.get("error"):
+                console.print(f"[yellow]{record['error']}[/yellow]")
+            else:
+                show_agent_plan(record)
+                console.print(f"[bold]Status akhir: {record['status']}[/bold]")
+                if record["status"] == "partially_completed":
+                    console.print(
+                        "[yellow]Sebagian langkah membutuhkan tindakan manual atau tool yang akan ditambahkan pada tahap integrasi lingkungan.[/yellow]"
+                    )
+        except Exception as error:
+            console.print(f"[red]Eksekusi rencana gagal: {type(error).__name__}: {error}[/red]")
+        return
+
 def show_sessions():
     sessions = list_sessions()
 
@@ -671,6 +859,10 @@ def start_cli():
                     show_sessions()
                 else:
                     handle_session_command(user_input, agent)
+                continue
+
+            if normalized_input in ("/workspace", "/tools", "/plans") or normalized_input.startswith(("/plan ", "/approve", "/reject")) or normalized_input == "/plan":
+                handle_agent_command(user_input, agent)
                 continue
 
             if user_input.strip().lower().startswith("/memory"):
